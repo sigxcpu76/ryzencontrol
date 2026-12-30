@@ -39,12 +39,16 @@ jobs:
                    "dist/${PKG}/usr/bin" \
                    "dist/${PKG}/usr/lib/systemd/system" \
                    "dist/${PKG}/usr/share/applications" \
-                   "dist/${PKG}/usr/share/icons/hicolor/64x64/apps"
+                   "dist/${PKG}/usr/share/icons/hicolor/64x64/apps" \
+                   "dist/${PKG}/usr/share/icons/hicolor/128x128/apps" \
+                   "dist/${PKG}/usr/share/icons/hicolor/512x512/apps"
           install -m 0755 target/release/ryzencontrol "dist/${PKG}/usr/bin/ryzencontrol"
           install -m 0755 target/release/ryzencontrold "dist/${PKG}/usr/bin/ryzencontrold"
           install -m 0644 packaging/ryzencontrold.service "dist/${PKG}/usr/lib/systemd/system/ryzencontrold.service"
           install -m 0644 packaging/ryzencontrol.desktop "dist/${PKG}/usr/share/applications/ryzencontrol.desktop"
-          install -m 0644 src-tauri/icons/icon.png "dist/${PKG}/usr/share/icons/hicolor/64x64/apps/ryzencontrol.png"
+          install -m 0644 src-tauri/icons/64x64.png "dist/${PKG}/usr/share/icons/hicolor/64x64/apps/ryzencontrol.png"
+          install -m 0644 src-tauri/icons/128x128.png "dist/${PKG}/usr/share/icons/hicolor/128x128/apps/ryzencontrol.png"
+          install -m 0644 src-tauri/icons/icon.png "dist/${PKG}/usr/share/icons/hicolor/512x512/apps/ryzencontrol.png"
           cat > "dist/${PKG}/DEBIAN/control" <<EOF
           Package: ryzencontrol
           Version: ${VER}
