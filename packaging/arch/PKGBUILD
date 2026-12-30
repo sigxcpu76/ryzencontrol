@@ -1,5 +1,5 @@
 pkgname=ryzencontrol
-pkgver=0.2.3
+pkgver=0.2.4
 pkgrel=1
 pkgdesc='AMD Ryzen CPU telemetry and tuning control center for Linux (Tauri v2 + root daemon)'
 arch=('x86_64')

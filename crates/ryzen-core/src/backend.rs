@@ -42,11 +42,61 @@ struct SmuCommands {
     rsmu_get_fused_temp: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CpuCodename {
+    Vermeer,
+    Cezanne,
+    Raphael,
+    Phoenix,
+    HawkPoint,
+    StrixPoint,
+    GraniteRidge,
+    StrixHalo,
+}
+
+fn uses_extended_codename_enum(drv_version: &str) -> bool {
+    let mut parts = drv_version.trim().split('.');
+    let major = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    major > 0 || minor >= 4
+}
+
+fn resolve_codename(codename_id: &str, drv_version: &str) -> Option<CpuCodename> {
+    let id = codename_id.parse::<u32>().ok()?;
+    if uses_extended_codename_enum(drv_version) {
+        // brauliobo/ryzen_smu 0.4.x enum layout
+        match id {
+            12 => Some(CpuCodename::Vermeer),
+            14 => Some(CpuCodename::Cezanne),
+            20 => Some(CpuCodename::Raphael),
+            21 => Some(CpuCodename::Phoenix),
+            22 => Some(CpuCodename::StrixPoint),
+            23 => Some(CpuCodename::GraniteRidge),
+            24 => Some(CpuCodename::HawkPoint),
+            26 => Some(CpuCodename::StrixHalo),
+            _ => None,
+        }
+    } else {
+        // Legacy leogx9r/amkillam ryzen_smu enum layout
+        match id {
+            9 => Some(CpuCodename::Vermeer),
+            10 => Some(CpuCodename::Cezanne),
+            12 => Some(CpuCodename::Raphael),
+            14 => Some(CpuCodename::Phoenix),
+            17 => Some(CpuCodename::HawkPoint),
+            20 => Some(CpuCodename::StrixPoint),
+            23 => Some(CpuCodename::GraniteRidge),
+            24 => Some(CpuCodename::StrixHalo),
+            _ => None,
+        }
+    }
+}
+
 impl SmuCommands {
-    fn for_codename(codename_id: &str) -> Self {
-        match codename_id.parse::<u32>().ok() {
-            // Zen 4 (Raphael = 12) & Zen 5 (Granite Ridge = 23)
-            Some(12) | Some(23) => Self {
+    fn for_codename(codename_id: &str, drv_version: &str) -> Self {
+        match resolve_codename(codename_id, drv_version) {
+            // Zen 4 (Raphael) & Zen 5 (Granite Ridge)
+            Some(CpuCodename::Raphael | CpuCodename::GraniteRidge) => Self {
                 is_apu: false,
                 co_min: -50,
                 co_max: 30,
@@ -78,8 +128,8 @@ impl SmuCommands {
                 rsmu_get_fused_edc: 0xDC,
                 rsmu_get_fused_temp: 0xDE,
             },
-            // Zen 3 (Vermeer = 9)
-            Some(9) => Self {
+            // Zen 3 (Vermeer)
+            Some(CpuCodename::Vermeer) => Self {
                 is_apu: false,
                 co_min: -30,
                 co_max: 30,
@@ -107,9 +157,14 @@ impl SmuCommands {
                 rsmu_get_fmax: 0x6E,
                 ..Default::default()
             },
-            // Zen 4/5 APUs (Phoenix = 14, Hawk Point = 17, Strix Point = 20, Strix Halo = 24)
-            Some(14) | Some(17) | Some(20) | Some(24) => {
-                let is_strix = matches!(codename_id.parse::<u32>().ok(), Some(20) | Some(24));
+            // Zen 4/5 APUs (Phoenix, Hawk Point, Strix Point, Strix Halo)
+            Some(
+                codename @ (CpuCodename::Phoenix
+                | CpuCodename::HawkPoint
+                | CpuCodename::StrixPoint
+                | CpuCodename::StrixHalo),
+            ) => {
+                let is_strix = matches!(codename, CpuCodename::StrixPoint | CpuCodename::StrixHalo);
                 Self {
                     is_apu: true,
                     co_min: -50,
@@ -182,7 +237,7 @@ pub struct SmuBackend {
 impl SmuBackend {
     pub fn new(allow_smu_writes: bool) -> Self {
         let (info, pm_ver, k10, igpu, core_masks) = probe_system(allow_smu_writes);
-        let cmds = SmuCommands::for_codename(&info.codename_id);
+        let cmds = SmuCommands::for_codename(&info.codename_id, &info.ryzen_smu_version);
         let mut tuning = TuningState::default();
         tuning.co_per_core = vec![0; info.core_count.max(1)];
         let mut backend = Self {
@@ -272,7 +327,13 @@ impl SmuBackend {
         for (i, &mask) in self.core_masks.iter().enumerate() {
             let arg = if self.cmds.is_apu { i as u32 } else { mask };
             match self.send_smu_cmd_raw("rsmu_cmd", self.cmds.rsmu_get_co_core, &[arg]) {
-                Ok((SMU_STATUS_OK, out)) => out_margins.push(decode_psm_margin(out[0])),
+                Ok((SMU_STATUS_OK, out)) => {
+                    let margin = decode_psm_margin(out[0]);
+                    if margin < self.cmds.co_min || margin > self.cmds.co_max {
+                        return None;
+                    }
+                    out_margins.push(margin);
+                }
                 _ => return None,
             }
         }
@@ -368,12 +429,12 @@ impl SmuBackend {
                 pref_core_rank: topo.pref_core_rank,
                 ccd_best_marker: topo.ccd_best_marker,
                 global_best_marker: topo.global_best_marker,
-                temp_c: pc.map(|c| c.temp_c).unwrap_or(k10_tctl),
+                temp_c: pc.map(|c| c.temp_c).filter(|&v| v > 0.0).unwrap_or(k10_tctl),
                 power_w: pc.map(|c| c.power_w).unwrap_or(0.0),
                 c0_pct: pc.map(|c| c.c0_pct).unwrap_or(0.0),
                 c6_pct: pc.map(|c| c.c6_pct).unwrap_or(0.0),
-                limit_ghz: pc.map(|c| c.limit_ghz).unwrap_or(5.75),
-                eff_clock_mhz: pc.map(|c| c.eff_clock_mhz).unwrap_or(cur_freq_mhz),
+                limit_ghz: pc.map(|c| c.limit_ghz).filter(|&v| v > 0.0).unwrap_or(5.75),
+                eff_clock_mhz: pc.map(|c| c.eff_clock_mhz).filter(|&v| v > 0.0).unwrap_or(cur_freq_mhz),
                 cur_freq_mhz,
                 voltage_v: t.vcore_avg_v,
                 co_offset: self.tuning.co_per_core.get(i).copied().unwrap_or(0),
@@ -754,18 +815,20 @@ fn read_trimmed(path: &str) -> String {
     fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
-fn codename_from_id(id: &str) -> String {
-    match id.parse::<u32>().ok() {
-        Some(9) => "Vermeer (Zen 3)".to_string(),
-        Some(10) => "Cezanne (Zen 3)".to_string(),
-        Some(12) => "Raphael (Zen 4)".to_string(),
-        Some(14) => "Phoenix (Zen 4)".to_string(),
-        Some(17) => "Hawk Point (Zen 4)".to_string(),
-        Some(20) => "Strix Point (Zen 5)".to_string(),
-        Some(23) => "Granite Ridge (Zen 5)".to_string(),
-        Some(24) => "Strix Halo (Zen 5)".to_string(),
-        Some(v) => format!("AMD Ryzen (ID {v})"),
-        None => "Unknown".to_string(),
+fn codename_from_id(id: &str, drv_version: &str) -> String {
+    match resolve_codename(id, drv_version) {
+        Some(CpuCodename::Vermeer) => "Vermeer (Zen 3)".to_string(),
+        Some(CpuCodename::Cezanne) => "Cezanne (Zen 3)".to_string(),
+        Some(CpuCodename::Raphael) => "Raphael (Zen 4)".to_string(),
+        Some(CpuCodename::Phoenix) => "Phoenix (Zen 4)".to_string(),
+        Some(CpuCodename::HawkPoint) => "Hawk Point (Zen 4)".to_string(),
+        Some(CpuCodename::StrixPoint) => "Strix Point (Zen 5)".to_string(),
+        Some(CpuCodename::GraniteRidge) => "Granite Ridge (Zen 5)".to_string(),
+        Some(CpuCodename::StrixHalo) => "Strix Halo (Zen 5)".to_string(),
+        None => match id.parse::<u32>().ok() {
+            Some(v) => format!("AMD Ryzen (ID {v})"),
+            None => "Unknown".to_string(),
+        },
     }
 }
 
@@ -929,7 +992,7 @@ fn probe_system(allow_smu_writes: bool) -> (SystemInfo, u32, Option<PathBuf>, Op
         info.ryzen_smu_version = read_trimmed(&format!("{SMU_BASE}/drv_version"));
         info.smu_fw_version = read_trimmed(&format!("{SMU_BASE}/version"));
         info.codename_id = read_trimmed(&format!("{SMU_BASE}/codename"));
-        info.codename_name = codename_from_id(&info.codename_id);
+        info.codename_name = codename_from_id(&info.codename_id, &info.ryzen_smu_version);
         if let Ok(b) = fs::read(format!("{SMU_BASE}/pm_table_size")) {
             if b.len() >= 8 {
                 info.pm_table_size = u64::from_le_bytes(b[..8].try_into().unwrap()) as u32;
@@ -969,5 +1032,23 @@ mod tests {
         assert_eq!(make_core_mask(26, 0, 7), 0x0070_0000);
         assert_eq!(make_core_mask(26, 1, 8), 0x1000_0000);
         assert_eq!(make_core_mask(26, 1, 15), 0x1070_0000);
+    }
+
+    #[test]
+    fn codename_mapping_supports_legacy_and_0_4_x() {
+        // brauliobo/ryzen_smu 0.4.2
+        assert_eq!(codename_from_id("26", "0.4.2"), "Strix Halo (Zen 5)");
+        assert_eq!(codename_from_id("23", "0.4.2"), "Granite Ridge (Zen 5)");
+        assert_eq!(codename_from_id("20", "0.4.2"), "Raphael (Zen 4)");
+        let strix = SmuCommands::for_codename("26", "0.4.2");
+        assert!(strix.is_apu);
+        assert_eq!(strix.rsmu_set_co_all, 0x5D);
+        assert_eq!(strix.mp1_set_co_all, 0x4C);
+        assert_eq!(strix.rsmu_get_co_core, 0xAF);
+
+        // legacy ryzen_smu 0.1.x
+        assert_eq!(codename_from_id("24", "0.1.7"), "Strix Halo (Zen 5)");
+        assert_eq!(codename_from_id("20", "0.1.7"), "Strix Point (Zen 5)");
+        assert_eq!(codename_from_id("12", "0.1.7"), "Raphael (Zen 4)");
     }
 }
