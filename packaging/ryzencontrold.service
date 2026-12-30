@@ -4,7 +4,7 @@ After=local-fs.target systemd-modules-load.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/ryzencontrold --socket /run/ryzencontrold.sock
+ExecStart=/usr/bin/ryzencontrold --socket /run/ryzencontrold.sock --enable-smu-writes
 Restart=on-failure
 RestartSec=2
 
