@@ -6,6 +6,165 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const SMU_BASE: &str = "/sys/kernel/ryzen_smu_drv";
+const SMU_STATUS_OK: u32 = 1;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SmuCommands {
+    is_apu: bool,
+    co_min: i32,
+    co_max: i32,
+    rsmu_ppt: u32,
+    mp1_ppt: u32,
+    rsmu_tdc: u32,
+    mp1_tdc: u32,
+    rsmu_edc: u32,
+    mp1_edc: u32,
+    rsmu_tctl_max: u32,
+    mp1_tctl_max: u32,
+    rsmu_pbo_scalar: u32,
+    mp1_pbo_scalar: u32,
+    rsmu_set_co_core: u32,
+    mp1_set_co_core: u32,
+    rsmu_set_co_all: u32,
+    mp1_set_co_all: u32,
+    rsmu_get_co_core: u32,
+    rsmu_enable_oc: u32,
+    mp1_enable_oc: u32,
+    rsmu_disable_oc: u32,
+    mp1_disable_oc: u32,
+    rsmu_set_freq_all: u32,
+    mp1_set_freq_all: u32,
+    rsmu_get_fmax: u32,
+    rsmu_set_fmax_all: u32,
+    rsmu_get_fused_ppt: u32,
+    rsmu_get_fused_tdc: u32,
+    rsmu_get_fused_edc: u32,
+    rsmu_get_fused_temp: u32,
+}
+
+impl SmuCommands {
+    fn for_codename(codename_id: &str) -> Self {
+        match codename_id.parse::<u32>().ok() {
+            // Zen 4 (Raphael = 12) & Zen 5 (Granite Ridge = 23)
+            Some(12) | Some(23) => Self {
+                is_apu: false,
+                co_min: -50,
+                co_max: 30,
+                rsmu_ppt: 0x56,
+                mp1_ppt: 0x3E,
+                rsmu_tdc: 0x57,
+                mp1_tdc: 0x3C,
+                rsmu_edc: 0x58,
+                mp1_edc: 0x3D,
+                rsmu_tctl_max: 0x59,
+                mp1_tctl_max: 0x3F,
+                rsmu_pbo_scalar: 0x5B,
+                mp1_pbo_scalar: 0x2F,
+                rsmu_set_co_core: 0x06,
+                mp1_set_co_core: 0x35,
+                rsmu_set_co_all: 0x07,
+                mp1_set_co_all: 0x36,
+                rsmu_get_co_core: 0xD5,
+                rsmu_enable_oc: 0x5D,
+                mp1_enable_oc: 0x24,
+                rsmu_disable_oc: 0x5E,
+                mp1_disable_oc: 0x25,
+                rsmu_set_freq_all: 0x5F,
+                mp1_set_freq_all: 0x26,
+                rsmu_get_fmax: 0x6E,
+                rsmu_set_fmax_all: 0x70,
+                rsmu_get_fused_ppt: 0xD9,
+                rsmu_get_fused_tdc: 0xDB,
+                rsmu_get_fused_edc: 0xDC,
+                rsmu_get_fused_temp: 0xDE,
+            },
+            // Zen 3 (Vermeer = 9)
+            Some(9) => Self {
+                is_apu: false,
+                co_min: -30,
+                co_max: 30,
+                rsmu_ppt: 0x53,
+                mp1_ppt: 0x3D,
+                rsmu_tdc: 0x54,
+                mp1_tdc: 0x3B,
+                rsmu_edc: 0x55,
+                mp1_edc: 0x3C,
+                rsmu_tctl_max: 0x56,
+                mp1_tctl_max: 0x3E,
+                rsmu_pbo_scalar: 0x58,
+                mp1_pbo_scalar: 0x2F,
+                rsmu_set_co_core: 0x0A,
+                mp1_set_co_core: 0x35,
+                rsmu_set_co_all: 0x0B,
+                mp1_set_co_all: 0x36,
+                rsmu_get_co_core: 0x7C,
+                rsmu_enable_oc: 0x5A,
+                mp1_enable_oc: 0x24,
+                rsmu_disable_oc: 0x5B,
+                mp1_disable_oc: 0x25,
+                rsmu_set_freq_all: 0x5C,
+                mp1_set_freq_all: 0x26,
+                rsmu_get_fmax: 0x6E,
+                ..Default::default()
+            },
+            // Zen 4/5 APUs (Phoenix = 14, Hawk Point = 17, Strix Point = 20, Strix Halo = 24)
+            Some(14) | Some(17) | Some(20) | Some(24) => {
+                let is_strix = matches!(codename_id.parse::<u32>().ok(), Some(20) | Some(24));
+                Self {
+                    is_apu: true,
+                    co_min: -50,
+                    co_max: 30,
+                    rsmu_pbo_scalar: 0x3E,
+                    mp1_pbo_scalar: 0x63,
+                    rsmu_set_co_core: 0x53,
+                    mp1_set_co_core: 0x4B,
+                    rsmu_set_co_all: 0x5D,
+                    mp1_set_co_all: 0x4C,
+                    rsmu_get_co_core: if is_strix { 0xAF } else { 0xE1 },
+                    mp1_enable_oc: 0x57,
+                    mp1_disable_oc: 0x58,
+                    mp1_set_freq_all: 0x59,
+                    rsmu_set_fmax_all: 0x47,
+                    rsmu_get_fused_ppt: 0x11,
+                    rsmu_get_fused_tdc: 0x15,
+                    ..Default::default()
+                }
+            }
+            _ => Self {
+                co_min: -30,
+                co_max: 30,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+fn make_psm_margin_arg(margin: i32) -> u32 {
+    (margin as i16 as u16) as u32
+}
+
+fn decode_psm_margin(raw: u32) -> i32 {
+    (raw as u16 as i16) as i32
+}
+
+fn make_core_mask(cpu_family: u32, ccd: usize, raw_core_id: usize) -> u32 {
+    let ccd_bits = ((ccd as u32) & 0xF) << 28;
+    if cpu_family > 0x17 {
+        ccd_bits | (((raw_core_id as u32) % 8) << 20)
+    } else {
+        let ccx = ((raw_core_id as u32) / 4) % 2;
+        ccd_bits | (ccx << 24) | (((raw_core_id as u32) % 4) << 20)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FusedLimits {
+    ppt_w: u32,
+    tdc_a: u32,
+    edc_a: u32,
+    temp_c: u32,
+    fmax_mhz: u32,
+}
 
 pub struct SmuBackend {
     info: SystemInfo,
@@ -14,21 +173,110 @@ pub struct SmuBackend {
     igpu_path: Option<PathBuf>,
     allow_smu_writes: bool,
     tuning: TuningState,
+    cmds: SmuCommands,
+    core_masks: Vec<u32>,
+    fused: FusedLimits,
+    oc_mode_active: bool,
 }
 
 impl SmuBackend {
     pub fn new(allow_smu_writes: bool) -> Self {
-        let (info, pm_ver, k10, igpu) = probe_system(allow_smu_writes);
+        let (info, pm_ver, k10, igpu, core_masks) = probe_system(allow_smu_writes);
+        let cmds = SmuCommands::for_codename(&info.codename_id);
         let mut tuning = TuningState::default();
         tuning.co_per_core = vec![0; info.core_count.max(1)];
-        Self {
+        let mut backend = Self {
             info,
             pm_table_version_raw: pm_ver,
             k10temp_path: k10,
             igpu_path: igpu,
             allow_smu_writes,
             tuning,
+            cmds,
+            core_masks,
+            fused: FusedLimits::default(),
+            oc_mode_active: false,
+        };
+        backend.sync_from_hardware();
+        backend
+    }
+
+    fn sync_from_hardware(&mut self) {
+        if !self.info.ryzen_smu_present {
+            return;
         }
+        // Populate active limits from PM table (world-readable)
+        if let Ok(raw) = fs::read(format!("{SMU_BASE}/pm_table")) {
+            let pm = parse_pm_table(&raw, self.pm_table_version_raw, self.info.core_count);
+            if pm.valid {
+                if pm.ppt_limit_w > 0.0 { self.tuning.ppt_limit_w = pm.ppt_limit_w.round() as u32; }
+                if pm.tdc_limit_a > 0.0 { self.tuning.tdc_limit_a = pm.tdc_limit_a.round() as u32; }
+                if pm.edc_limit_a > 0.0 { self.tuning.edc_limit_a = pm.edc_limit_a.round() as u32; }
+                if pm.thm_limit_c > 0.0 { self.tuning.thermal_limit_c = pm.thm_limit_c.round() as u32; }
+            }
+        }
+        if !self.info.is_root {
+            return;
+        }
+        // Read fused defaults and base FMax via RSMU (read-only queries)
+        if self.cmds.rsmu_get_fused_ppt != 0 {
+            if let Ok((SMU_STATUS_OK, out)) = self.send_smu_cmd_raw("rsmu_cmd", self.cmds.rsmu_get_fused_ppt, &[]) {
+                self.fused.ppt_w = out[0] / 1000;
+            }
+        }
+        if self.cmds.rsmu_get_fused_tdc != 0 {
+            if let Ok((SMU_STATUS_OK, out)) = self.send_smu_cmd_raw("rsmu_cmd", self.cmds.rsmu_get_fused_tdc, &[]) {
+                self.fused.tdc_a = out[0] / 1000;
+            }
+        }
+        if self.cmds.rsmu_get_fused_edc != 0 {
+            if let Ok((SMU_STATUS_OK, out)) = self.send_smu_cmd_raw("rsmu_cmd", self.cmds.rsmu_get_fused_edc, &[]) {
+                self.fused.edc_a = out[0] / 1000;
+            }
+        }
+        if self.cmds.rsmu_get_fused_temp != 0 {
+            if let Ok((SMU_STATUS_OK, out)) = self.send_smu_cmd_raw("rsmu_cmd", self.cmds.rsmu_get_fused_temp, &[]) {
+                self.fused.temp_c = out[0];
+            }
+        }
+        if self.cmds.rsmu_get_fmax != 0 {
+            if let Ok((SMU_STATUS_OK, out)) = self.send_smu_cmd_raw("rsmu_cmd", self.cmds.rsmu_get_fmax, &[]) {
+                if out[0] >= 1000 && out[0] <= 8000 {
+                    self.fused.fmax_mhz = out[0];
+                }
+            }
+        }
+        if let Some(margins) = self.read_hw_co_margins() {
+            self.tuning.co_per_core = margins.clone();
+            if let Some(&first) = margins.first() {
+                if margins.iter().all(|&m| m == first) {
+                    if first == 0 {
+                        self.tuning.co_mode = "OFF".to_string();
+                        self.tuning.co_all_cores = 0;
+                    } else {
+                        self.tuning.co_mode = "All Cores".to_string();
+                        self.tuning.co_all_cores = first;
+                    }
+                } else {
+                    self.tuning.co_mode = "Per Core".to_string();
+                }
+            }
+        }
+    }
+
+    fn read_hw_co_margins(&self) -> Option<Vec<i32>> {
+        if !self.info.is_root || !self.info.ryzen_smu_present || self.cmds.rsmu_get_co_core == 0 {
+            return None;
+        }
+        let mut out_margins = Vec::with_capacity(self.core_masks.len());
+        for (i, &mask) in self.core_masks.iter().enumerate() {
+            let arg = if self.cmds.is_apu { i as u32 } else { mask };
+            match self.send_smu_cmd_raw("rsmu_cmd", self.cmds.rsmu_get_co_core, &[arg]) {
+                Ok((SMU_STATUS_OK, out)) => out_margins.push(decode_psm_margin(out[0])),
+                _ => return None,
+            }
+        }
+        Some(out_margins)
     }
 
     pub fn system_info(&self) -> &SystemInfo {
@@ -137,10 +385,12 @@ impl SmuBackend {
     }
 
     pub fn apply_tuning(&mut self, req: TuningRequest) -> ActionResult {
+        let co_min = self.cmds.co_min;
+        let co_max = self.cmds.co_max;
         if let Some(v) = req.control_mode { self.tuning.control_mode = v; }
         if let Some(v) = req.auto_overclock { self.tuning.auto_overclock = v; }
         if let Some(v) = req.co_mode { self.tuning.co_mode = v; }
-        if let Some(v) = req.co_all_cores { self.tuning.co_all_cores = v.clamp(-50, 30); }
+        if let Some(v) = req.co_all_cores { self.tuning.co_all_cores = v.clamp(co_min, co_max); }
         if let Some(v) = req.ppt_limit_w { self.tuning.ppt_limit_w = v.clamp(45, 500); }
         if let Some(v) = req.tdc_limit_a { self.tuning.tdc_limit_a = v.clamp(30, 400); }
         if let Some(v) = req.edc_limit_a { self.tuning.edc_limit_a = v.clamp(40, 450); }
@@ -152,46 +402,262 @@ impl SmuBackend {
         if let Some(arr) = req.co_per_core {
             for (i, val) in arr.into_iter().enumerate() {
                 if i < self.tuning.co_per_core.len() {
-                    self.tuning.co_per_core[i] = val.clamp(-50, 30);
+                    self.tuning.co_per_core[i] = val.clamp(co_min, co_max);
                 }
             }
         }
 
-        if self.info.is_root && self.allow_smu_writes && self.info.ryzen_smu_present {
-            if self.tuning.control_mode == "Eco Mode" {
-                let _ = self.send_smu_cmd("rsmu_cmd", 0x56, &[88_000]);
-                let _ = self.send_smu_cmd("rsmu_cmd", 0x57, &[75_000]);
-                let _ = self.send_smu_cmd("rsmu_cmd", 0x58, &[150_000]);
-                return ActionResult {
-                    ok: true,
-                    applied: Some("Applied Eco Mode RSMU limits".to_string()),
-                    warnings: None,
-                    error: None,
-                };
-            }
+        if !(self.info.is_root && self.allow_smu_writes && self.info.ryzen_smu_present) {
             return ActionResult {
                 ok: true,
-                applied: Some("Tuning state updated in root daemon".to_string()),
-                warnings: None,
+                applied: Some("Staged tuning state".to_string()),
+                warnings: Some(
+                    "Safe mode: hardware SMU writes require ryzencontrold as root with --enable-smu-writes."
+                        .to_string(),
+                ),
                 error: None,
             };
         }
 
-        ActionResult {
-            ok: true,
-            applied: Some("Staged tuning state".to_string()),
-            warnings: Some(
-                "Safe mode: hardware SMU writes require ryzencontrold as root with --enable-smu-writes."
-                    .to_string(),
-            ),
-            error: None,
+        let mut applied = Vec::new();
+        let mut errors = Vec::new();
+
+        // 1. Control Mode (OC / PBO / Eco / Default)
+        if self.tuning.control_mode != "Manual" && self.oc_mode_active {
+            match self.send_rsmu_or_mp1(self.cmds.rsmu_disable_oc, self.cmds.mp1_disable_oc, &[]) {
+                Ok(_) => {
+                    self.oc_mode_active = false;
+                    applied.push("Manual OC disabled".to_string());
+                }
+                Err(e) => errors.push(format!("DisableOcMode: {e}")),
+            }
+        }
+
+        match self.tuning.control_mode.as_str() {
+            "Default" | "AMD Spec" => {
+                if self.fused.ppt_w > 0 && self.cmds.rsmu_ppt != 0 {
+                    match self.send_rsmu_or_mp1(self.cmds.rsmu_ppt, self.cmds.mp1_ppt, &[self.fused.ppt_w * 1000]) {
+                        Ok(_) => applied.push(format!("PPT={}W", self.fused.ppt_w)),
+                        Err(e) => errors.push(format!("PPT: {e}")),
+                    }
+                }
+                if self.fused.tdc_a > 0 && self.cmds.rsmu_tdc != 0 {
+                    match self.send_rsmu_or_mp1(self.cmds.rsmu_tdc, self.cmds.mp1_tdc, &[self.fused.tdc_a * 1000]) {
+                        Ok(_) => applied.push(format!("TDC={}A", self.fused.tdc_a)),
+                        Err(e) => errors.push(format!("TDC: {e}")),
+                    }
+                }
+                if self.fused.edc_a > 0 && self.cmds.rsmu_edc != 0 {
+                    match self.send_rsmu_or_mp1(self.cmds.rsmu_edc, self.cmds.mp1_edc, &[self.fused.edc_a * 1000]) {
+                        Ok(_) => applied.push(format!("EDC={}A", self.fused.edc_a)),
+                        Err(e) => errors.push(format!("EDC: {e}")),
+                    }
+                }
+                if self.fused.temp_c > 0 && self.cmds.rsmu_tctl_max != 0 {
+                    match self.send_rsmu_or_mp1(self.cmds.rsmu_tctl_max, self.cmds.mp1_tctl_max, &[self.fused.temp_c]) {
+                        Ok(_) => applied.push(format!("TjMax={}°C", self.fused.temp_c)),
+                        Err(e) => errors.push(format!("TjMax: {e}")),
+                    }
+                }
+                if self.fused.fmax_mhz > 0 && self.cmds.rsmu_set_fmax_all != 0 {
+                    let _ = self.send_rsmu_or_mp1(self.cmds.rsmu_set_fmax_all, 0, &[self.fused.fmax_mhz & 0xFFFFF]);
+                }
+            }
+            "Eco Mode" => {
+                for (label, r, m, val) in [
+                    ("PPT=88W", self.cmds.rsmu_ppt, self.cmds.mp1_ppt, 88_000u32),
+                    ("TDC=75A", self.cmds.rsmu_tdc, self.cmds.mp1_tdc, 75_000u32),
+                    ("EDC=150A", self.cmds.rsmu_edc, self.cmds.mp1_edc, 150_000u32),
+                ] {
+                    if r != 0 || m != 0 {
+                        match self.send_rsmu_or_mp1(r, m, &[val]) {
+                            Ok(_) => applied.push(label.to_string()),
+                            Err(e) => errors.push(format!("{label}: {e}")),
+                        }
+                    }
+                }
+            }
+            "PBO" | "PBO Advanced" => {
+                for (label, r, m, val) in [
+                    (format!("PPT={}W", self.tuning.ppt_limit_w), self.cmds.rsmu_ppt, self.cmds.mp1_ppt, self.tuning.ppt_limit_w * 1000),
+                    (format!("TDC={}A", self.tuning.tdc_limit_a), self.cmds.rsmu_tdc, self.cmds.mp1_tdc, self.tuning.tdc_limit_a * 1000),
+                    (format!("EDC={}A", self.tuning.edc_limit_a), self.cmds.rsmu_edc, self.cmds.mp1_edc, self.tuning.edc_limit_a * 1000),
+                    (format!("TjMax={}°C", self.tuning.thermal_limit_c), self.cmds.rsmu_tctl_max, self.cmds.mp1_tctl_max, self.tuning.thermal_limit_c),
+                    (format!("Scalar={}x", self.tuning.pbo_scalar), self.cmds.rsmu_pbo_scalar, self.cmds.mp1_pbo_scalar, self.tuning.pbo_scalar * 100),
+                ] {
+                    if r != 0 || m != 0 {
+                        match self.send_rsmu_or_mp1(r, m, &[val]) {
+                            Ok(_) => applied.push(label),
+                            Err(e) => errors.push(format!("{label}: {e}")),
+                        }
+                    }
+                }
+                if self.fused.fmax_mhz > 0 && self.cmds.rsmu_set_fmax_all != 0 {
+                    let target = (self.fused.fmax_mhz + self.tuning.boost_override_mhz) & 0xFFFFF;
+                    match self.send_rsmu_or_mp1(self.cmds.rsmu_set_fmax_all, 0, &[target]) {
+                        Ok(_) => applied.push(format!("FMax={}MHz", target)),
+                        Err(e) => errors.push(format!("FMax: {e}")),
+                    }
+                }
+            }
+            "Manual" => {
+                if self.cmds.rsmu_enable_oc != 0 || self.cmds.mp1_enable_oc != 0 {
+                    match self.send_rsmu_or_mp1(self.cmds.rsmu_enable_oc, self.cmds.mp1_enable_oc, &[]) {
+                        Ok(_) => {
+                            self.oc_mode_active = true;
+                            match self.send_rsmu_or_mp1(
+                                self.cmds.rsmu_set_freq_all,
+                                self.cmds.mp1_set_freq_all,
+                                &[self.tuning.target_freq_mhz],
+                            ) {
+                                Ok(_) => applied.push(format!("AllCore={}MHz", self.tuning.target_freq_mhz)),
+                                Err(e) => errors.push(format!("AllCoreFreq: {e}")),
+                            }
+                        }
+                        Err(e) => errors.push(format!("EnableOcMode: {e}")),
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // 2. Curve Optimizer (All Cores / Per Core / OFF)
+        match self.tuning.co_mode.as_str() {
+            "OFF" => {
+                if self.cmds.rsmu_set_co_all != 0 || self.cmds.mp1_set_co_all != 0 {
+                    match self.send_rsmu_or_mp1(
+                        self.cmds.rsmu_set_co_all,
+                        self.cmds.mp1_set_co_all,
+                        &[make_psm_margin_arg(0)],
+                    ) {
+                        Ok(_) => {
+                            self.tuning.co_all_cores = 0;
+                            self.tuning.co_per_core.fill(0);
+                            applied.push("CO=OFF (0)".to_string());
+                        }
+                        Err(e) => errors.push(format!("CO OFF: {e}")),
+                    }
+                }
+            }
+            "All Cores" => {
+                if self.cmds.rsmu_set_co_all != 0 || self.cmds.mp1_set_co_all != 0 {
+                    let margin = self.tuning.co_all_cores;
+                    match self.send_rsmu_or_mp1(
+                        self.cmds.rsmu_set_co_all,
+                        self.cmds.mp1_set_co_all,
+                        &[make_psm_margin_arg(margin)],
+                    ) {
+                        Ok(_) => {
+                            self.tuning.co_per_core.fill(margin);
+                            applied.push(format!("CO All Cores={margin:+}"));
+                        }
+                        Err(e) => errors.push(format!("CO All Cores({margin}): {e}")),
+                    }
+                } else {
+                    errors.push("CO All Cores unsupported on this CPU codename".to_string());
+                }
+            }
+            "Per Core" | "Per Die" => {
+                if self.cmds.rsmu_set_co_core != 0 || self.cmds.mp1_set_co_core != 0 {
+                    let mut ok_count = 0usize;
+                    for (i, &mask) in self.core_masks.iter().enumerate() {
+                        let margin = self.tuning.co_per_core.get(i).copied().unwrap_or(0);
+                        let arg = (mask & 0xFFF0_0000) | make_psm_margin_arg(margin);
+                        match self.send_rsmu_or_mp1(
+                            self.cmds.rsmu_set_co_core,
+                            self.cmds.mp1_set_co_core,
+                            &[arg],
+                        ) {
+                            Ok(_) => ok_count += 1,
+                            Err(e) => errors.push(format!("CO C{i}({margin}): {e}")),
+                        }
+                    }
+                    if ok_count > 0 {
+                        applied.push(format!("CO Per Core ({ok_count}/{} cores)", self.core_masks.len()));
+                    }
+                } else {
+                    errors.push("CO Per Core unsupported on this CPU codename".to_string());
+                }
+            }
+            _ => {}
+        }
+
+        // 3. Hardware readback verification for Curve Optimizer
+        if let Some(hw_margins) = self.read_hw_co_margins() {
+            self.tuning.co_per_core = hw_margins.clone();
+            if let Some(&first) = hw_margins.first() {
+                if hw_margins.iter().all(|&m| m == first) {
+                    self.tuning.co_all_cores = first;
+                }
+            }
+        }
+
+        eprintln!(
+            "ryzencontrold apply_tuning: mode={} co={}({}) applied=[{}] errors=[{}]",
+            self.tuning.control_mode,
+            self.tuning.co_mode,
+            self.tuning.co_all_cores,
+            applied.join(", "),
+            errors.join("; ")
+        );
+
+        if errors.is_empty() {
+            ActionResult {
+                ok: true,
+                applied: Some(if applied.is_empty() {
+                    "Tuning state updated".to_string()
+                } else {
+                    format!("Applied: {}", applied.join(", "))
+                }),
+                warnings: None,
+                error: None,
+            }
+        } else if !applied.is_empty() {
+            ActionResult {
+                ok: true,
+                applied: Some(format!("Applied: {}", applied.join(", "))),
+                warnings: Some(format!("Partial SMU errors: {}", errors.join("; "))),
+                error: None,
+            }
+        } else {
+            ActionResult {
+                ok: false,
+                applied: None,
+                warnings: None,
+                error: Some(format!("SMU write failed: {}", errors.join("; "))),
+            }
         }
     }
 
     pub fn reset_defaults(&mut self) -> ActionResult {
         let len = self.info.core_count.max(1);
-        self.tuning = TuningState::default();
-        self.tuning.co_per_core = vec![0; len];
+        let mut def = TuningState::default();
+        def.co_per_core = vec![0; len];
+        if self.fused.ppt_w > 0 { def.ppt_limit_w = self.fused.ppt_w; }
+        if self.fused.tdc_a > 0 { def.tdc_limit_a = self.fused.tdc_a; }
+        if self.fused.edc_a > 0 { def.edc_limit_a = self.fused.edc_a; }
+        if self.fused.temp_c > 0 { def.thermal_limit_c = self.fused.temp_c; }
+        self.tuning = def;
+
+        if self.info.is_root && self.allow_smu_writes && self.info.ryzen_smu_present {
+            let req = TuningRequest {
+                control_mode: Some("Default".to_string()),
+                auto_overclock: Some(false),
+                co_mode: Some("OFF".to_string()),
+                co_all_cores: Some(0),
+                co_per_core: Some(vec![0; len]),
+                ppt_limit_w: None,
+                tdc_limit_a: None,
+                edc_limit_a: None,
+                thermal_limit_c: None,
+                boost_override_mhz: Some(0),
+                pbo_scalar: Some(1),
+                core_sync: Some(false),
+                target_freq_mhz: None,
+            };
+            return self.apply_tuning(req);
+        }
+
         ActionResult {
             ok: true,
             applied: Some("Reset tuning state to Default".to_string()),
@@ -225,7 +691,7 @@ impl SmuBackend {
         }
     }
 
-    fn send_smu_cmd(&self, mailbox: &str, cmd: u32, args: &[u32]) -> std::io::Result<u32> {
+    fn send_smu_cmd_raw(&self, mailbox: &str, cmd: u32, args: &[u32]) -> std::io::Result<(u32, [u32; 6])> {
         let mut arg_buf = [0u8; 24];
         for (i, &val) in args.iter().take(6).enumerate() {
             arg_buf[i * 4..(i + 1) * 4].copy_from_slice(&val.to_le_bytes());
@@ -240,7 +706,47 @@ impl SmuBackend {
         f.seek(SeekFrom::Start(0))?;
         let mut resp = [0u8; 4];
         f.read_exact(&mut resp)?;
-        Ok(u32::from_le_bytes(resp))
+        let status = u32::from_le_bytes(resp);
+
+        let mut out_args = [0u32; 6];
+        if let Ok(raw) = fs::read(format!("{SMU_BASE}/smu_args")) {
+            for (i, chunk) in raw.chunks_exact(4).take(6).enumerate() {
+                out_args[i] = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            }
+        }
+        Ok((status, out_args))
+    }
+
+    fn send_rsmu_or_mp1(&self, rsmu_cmd: u32, mp1_cmd: u32, args: &[u32]) -> Result<[u32; 6], String> {
+        let mut last_err = String::new();
+        if rsmu_cmd != 0 {
+            match self.send_smu_cmd_raw("rsmu_cmd", rsmu_cmd, args) {
+                Ok((SMU_STATUS_OK, out)) => return Ok(out),
+                Ok((st, _)) => last_err = format!("rsmu 0x{rsmu_cmd:x} status=0x{st:x}"),
+                Err(e) => last_err = format!("rsmu 0x{rsmu_cmd:x} io={e}"),
+            }
+        }
+        if mp1_cmd != 0 {
+            match self.send_smu_cmd_raw("mp1_smu_cmd", mp1_cmd, args) {
+                Ok((SMU_STATUS_OK, out)) => return Ok(out),
+                Ok((st, _)) => {
+                    if !last_err.is_empty() {
+                        last_err.push_str(", ");
+                    }
+                    last_err.push_str(&format!("mp1 0x{mp1_cmd:x} status=0x{st:x}"));
+                }
+                Err(e) => {
+                    if !last_err.is_empty() {
+                        last_err.push_str(", ");
+                    }
+                    last_err.push_str(&format!("mp1 0x{mp1_cmd:x} io={e}"));
+                }
+            }
+        }
+        if last_err.is_empty() {
+            last_err = "no SMU opcode configured".to_string();
+        }
+        Err(last_err)
     }
 }
 
@@ -295,7 +801,7 @@ fn read_hwmon_temp(dir: &Path, label_contains: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn probe_system(allow_smu_writes: bool) -> (SystemInfo, u32, Option<PathBuf>, Option<PathBuf>) {
+fn probe_system(allow_smu_writes: bool) -> (SystemInfo, u32, Option<PathBuf>, Option<PathBuf>, Vec<u32>) {
     let is_root = unsafe { libc::geteuid() == 0 };
     let mut info = SystemInfo {
         is_root,
@@ -366,9 +872,12 @@ fn probe_system(allow_smu_writes: bool) -> (SystemInfo, u32, Option<PathBuf>, Op
     }
 
     info.ccd_count = dies.len().max(1);
-    let mut topo: Vec<CoreTopoInfo> = core_map.into_values().collect();
-    for (idx, c) in topo.iter_mut().enumerate() {
+    let mut core_masks = Vec::with_capacity(core_map.len());
+    let mut topo: Vec<CoreTopoInfo> = Vec::with_capacity(core_map.len());
+    for (idx, ((die_id, raw_core_id), mut c)) in core_map.into_iter().enumerate() {
+        core_masks.push(make_core_mask(info.cpu_family, die_id, raw_core_id));
         c.core_id = idx;
+        topo.push(c);
     }
 
     for ccd in 0..info.ccd_count {
@@ -434,5 +943,31 @@ fn probe_system(allow_smu_writes: bool) -> (SystemInfo, u32, Option<PathBuf>, Op
         }
     }
 
-    (info, pm_ver_raw, find_hwmon("k10temp"), find_hwmon("amdgpu"))
+    (info, pm_ver_raw, find_hwmon("k10temp"), find_hwmon("amdgpu"), core_masks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn psm_margin_roundtrip() {
+        for m in [-50, -30, -16, -15, -1, 0, 1, 10, 30] {
+            let enc = make_psm_margin_arg(m);
+            assert!(enc <= 0xFFFF);
+            assert_eq!(decode_psm_margin(enc), m);
+        }
+        assert_eq!(make_psm_margin_arg(-16), 0xFFF0);
+        assert_eq!(make_psm_margin_arg(-15), 0xFFF1);
+        assert_eq!(make_psm_margin_arg(0), 0x0000);
+    }
+
+    #[test]
+    fn core_mask_zen5_dual_ccd() {
+        // Family 0x1A (26, Granite Ridge) 9950X: 8 cores on CCD0, 8 cores on CCD1
+        assert_eq!(make_core_mask(26, 0, 0), 0x0000_0000);
+        assert_eq!(make_core_mask(26, 0, 7), 0x0070_0000);
+        assert_eq!(make_core_mask(26, 1, 8), 0x1000_0000);
+        assert_eq!(make_core_mask(26, 1, 15), 0x1070_0000);
+    }
 }

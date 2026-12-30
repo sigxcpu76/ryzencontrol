@@ -31,6 +31,7 @@
     intervalSec: 1,
     pollTimer: null,
     info: null,
+    tuningHydrated: false,
     connectedDaemon: false,
     socketPath: "/run/ryzencontrold.sock",
     profiles: [],
@@ -382,7 +383,15 @@
     );
 
     $("#sum-mode").textContent = t.tuningState.controlMode;
-    $("#sum-co").textContent = t.tuningState.coMode;
+    $("#sum-co").textContent =
+      t.tuningState.coMode === "All Cores"
+        ? `All Cores (${t.tuningState.coAllCores > 0 ? "+" : ""}${t.tuningState.coAllCores})`
+        : t.tuningState.coMode;
+    if (!state.tuningHydrated && t.tuningState) {
+      state.tuningHydrated = true;
+      Object.assign(state.tuning, t.tuningState);
+      syncTuningInputs();
+    }
     $("#sum-ccd-temp").textContent = `${t.ccd0TempC.toFixed(1)}°C / ${t.ccd1TempC.toFixed(1)}°C`;
     $("#sum-vddio").textContent = `${t.vddioVoltageV.toFixed(3)} V`;
 
@@ -518,17 +527,15 @@
     $("#btn-refresh").onclick = refresh;
     $("#btn-apply").onclick = async () => {
       const res = await invoke("apply_tuning", { params: state.tuning });
-      toast(res.warnings || res.applied || "Applied", !res.ok);
-      refresh();
+      toast(res.error || res.warnings || res.applied || "Applied", !res.ok || !!res.warnings);
+      state.tuningHydrated = false;
+      await refresh();
     };
     $("#btn-discard").onclick = async () => {
       const res = await invoke("reset_defaults");
-      state.tuning.controlMode = "Default";
-      state.tuning.autoOverclock = false;
-      state.tuning.coMode = "OFF";
-      syncTuningInputs();
-      toast(res.applied || "Reset", !res.ok);
-      refresh();
+      toast(res.error || res.warnings || res.applied || "Reset", !res.ok || !!res.warnings);
+      state.tuningHydrated = false;
+      await refresh();
     };
 
     // Profiles
