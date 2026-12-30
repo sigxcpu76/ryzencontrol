@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ryzen Control</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">R</div>
+        <span class="brand-title">Ryzen Control</span>
+      </div>
+      <nav class="topnav">
+        <button class="nav-tab active" data-page="dashboard">Dashboard</button>
+        <button class="nav-tab" data-page="tuning">Tuning</button>
+        <button class="nav-tab" data-page="settings">Settings</button>
+      </nav>
+      <div class="status-group">
+        <span id="status-dot" class="status-dot"></span>
+        <span id="status-text" class="status-text">Initializing...</span>
+        <button id="btn-refresh" class="btn btn-sm">Refresh</button>
+      </div>
+    </header>
+
+    <main class="main-shell">
+      <!-- DASHBOARD -->
+      <section id="page-dashboard" class="page active">
+        <aside class="sidebar">
+          <button class="side-tab" data-dash-sec="system"><span class="side-icon">▤</span><span>System</span></button>
+          <button class="side-tab active" data-dash-sec="cpu"><span class="side-icon">⊞</span><span>CPU</span></button>
+          <button class="side-tab" data-dash-sec="ram"><span class="side-icon">▥</span><span>RAM</span></button>
+        </aside>
+        <div class="content-scroll">
+          <div class="page-head">
+            <div class="eyebrow">Current State</div>
+            <div class="title-row">
+              <h1 id="dash-heading">CPU</h1>
+              <span id="dash-subheading" class="subtitle">AMD Ryzen Processor</span>
+            </div>
+          </div>
+
+          <div class="section-bar">
+            <h2>Gauges</h2>
+            <div class="popover-wrap">
+              <button id="btn-gauge-menu" class="btn btn-sm">⋮ Customize</button>
+              <div id="gauge-menu" class="popover hidden"></div>
+            </div>
+          </div>
+          <div id="gauges-grid" class="gauges-grid"></div>
+
+          <div id="dash-tuning-summary" class="card summary-card">
+            <div class="card-title">Tuning Summary</div>
+            <div class="summary-row">
+              <div><div class="lbl">Control Mode</div><div id="sum-mode" class="val accent">Default</div></div>
+              <div><div class="lbl">Curve Optimizer</div><div id="sum-co" class="val">OFF</div></div>
+              <div><div class="lbl">CCD0 / CCD1 Temp</div><div id="sum-ccd-temp" class="val">-- / --</div></div>
+              <div><div class="lbl">VDDIO</div><div id="sum-vddio" class="val">-- V</div></div>
+            </div>
+          </div>
+
+          <div id="dash-cores-section">
+            <div class="section-bar"><h2>Cores</h2></div>
+            <div id="dash-cores-grid" class="ccd-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TUNING -->
+      <section id="page-tuning" class="page">
+        <div class="tuning-shell">
+          <div class="subbar">
+            <div class="subtabs">
+              <button class="subtab active" data-tune-mode="workspace">Workspace</button>
+              <button class="subtab" data-tune-mode="profile">Profile</button>
+            </div>
+            <div id="profile-controls" class="profile-controls hidden">
+              <select id="profile-select" class="input"></select>
+              <button id="btn-dup-profile" class="btn btn-sm">Duplicate</button>
+              <button id="btn-del-profile" class="btn btn-sm">Delete</button>
+            </div>
+          </div>
+          <div class="tuning-body">
+            <aside class="sidebar">
+              <button class="side-tab" data-tune-sec="system"><span class="side-icon">▤</span><span>System</span></button>
+              <button class="side-tab active" data-tune-sec="cpu"><span class="side-icon">⊞</span><span>CPU</span></button>
+              <button class="side-tab" data-tune-sec="ram"><span class="side-icon">▥</span><span>RAM</span></button>
+            </aside>
+            <div class="content-scroll">
+              <div class="page-head">
+                <div id="tune-eyebrow" class="eyebrow">Current State</div>
+                <div class="title-row">
+                  <h1 id="tune-heading">CPU</h1>
+                  <span id="tune-subheading" class="subtitle">AMD Ryzen Processor</span>
+                </div>
+              </div>
+
+              <!-- System -->
+              <div id="tune-view-system" class="tune-view hidden">
+                <p class="hint">Use the following control to tune all your hardware at once.</p>
+                <div class="tile-row">
+                  <button class="mode-tile active" data-auto="false"><span class="tile-icon">⚙</span><span>Default</span></button>
+                  <button class="mode-tile" data-auto="true"><span class="tile-icon">⚡</span><span>Auto Overclock</span></button>
+                </div>
+                <div class="card">
+                  <div class="card-title">CPU Control Mode</div>
+                  <div id="sys-control-pills" class="pill-row"></div>
+                </div>
+              </div>
+
+              <!-- CPU -->
+              <div id="tune-view-cpu" class="tune-view">
+                <div class="card inline-card">
+                  <span class="lbl">Control Mode</span>
+                  <div id="cpu-control-pills" class="pill-row"></div>
+                </div>
+
+                <div id="pbo-card" class="card hidden">
+                  <div class="card-title">Precision Boost Overdrive Limits</div>
+                  <div class="form-grid">
+                    <label><span>PPT Limit (W)</span><input id="in-ppt" type="number" min="45" max="500" class="input" /></label>
+                    <label><span>TDC Limit (A)</span><input id="in-tdc" type="number" min="30" max="400" class="input" /></label>
+                    <label><span>EDC Limit (A)</span><input id="in-edc" type="number" min="40" max="450" class="input" /></label>
+                    <label><span>Thermal Limit (°C)</span><input id="in-thm" type="number" min="60" max="95" class="input" /></label>
+                    <label><span>Boost Override (+MHz)</span><input id="in-boost" type="number" min="0" max="200" step="25" class="input" /></label>
+                    <label><span>PBO Scalar (x)</span><input id="in-scalar" type="number" min="1" max="10" class="input" /></label>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="card-title">Curve Optimizer</div>
+                  <div class="inline-row">
+                    <span class="lbl">Mode</span>
+                    <div id="co-mode-pills" class="pill-row"></div>
+                  </div>
+                  <div id="co-all-row" class="slider-row hidden">
+                    <span class="lbl">All Cores Offset</span>
+                    <input id="in-co-all" type="range" min="-50" max="30" step="1" class="range" />
+                    <span id="val-co-all" class="accent-val">0</span>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="section-bar tight">
+                    <div class="inline-row">
+                      <span class="card-title no-margin">Cores</span>
+                      <span class="lbl">Show CCDs:</span>
+                      <button id="toggle-ccd0" class="chip active">CCD 0</button>
+                      <button id="toggle-ccd1" class="chip active">CCD 1</button>
+                    </div>
+                    <div class="inline-row">
+                      <label class="switch-wrap"><span>Core Sync</span><input id="in-core-sync" type="checkbox" /></label>
+                      <span class="lbl">Target</span>
+                      <input id="in-target-freq" type="number" min="1000" max="6000" step="25" class="input input-sm" />
+                      <span class="lbl">MHz</span>
+                    </div>
+                  </div>
+                  <div id="tune-cores-grid" class="ccd-grid"></div>
+                </div>
+              </div>
+
+              <!-- RAM -->
+              <div id="tune-view-ram" class="tune-view hidden">
+                <div class="card">
+                  <div class="card-title">EXPO</div>
+                  <div class="inline-row"><span class="lbl wide">Mode</span><div id="expo-mode-pills" class="pill-row"></div></div>
+                  <div class="inline-row"><span class="lbl wide">Profile</span><div id="expo-prof-pills" class="pill-row"></div></div>
+                </div>
+                <div class="card">
+                  <div class="card-title">Clock Control (Live Telemetry)</div>
+                  <div class="summary-row">
+                    <div><div class="lbl">Memory Clock</div><div id="ram-mclk" class="val">--</div></div>
+                    <div><div class="lbl">Fabric Clock (FCLK)</div><div id="ram-fclk" class="val">--</div></div>
+                    <div><div class="lbl">Memory Controller (UCLK)</div><div id="ram-uclk" class="val">--</div></div>
+                    <div><div class="lbl">APU VDDIO</div><div id="ram-vddio" class="val">--</div></div>
+                  </div>
+                  <p class="note">Note: Live DDR5 EXPO / PMIC voltage changes require AMD ACPI AOD WMI firmware support or BIOS configuration.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <footer class="action-bar">
+            <span id="toast-msg" class="toast-msg"></span>
+            <button id="btn-discard" class="btn">Discard</button>
+            <button id="btn-save-profile" class="btn">Save As A Profile</button>
+            <button id="btn-apply" class="btn btn-primary">Apply</button>
+          </footer>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section id="page-settings" class="page">
+        <aside class="sidebar wide">
+          <button class="side-tab active" data-set-sec="preferences"><span>Preferences</span></button>
+          <button class="side-tab" data-set-sec="general"><span>General</span></button>
+        </aside>
+        <div class="content-scroll">
+          <div id="set-view-preferences" class="set-view">
+            <div class="page-head"><h1>Preferences</h1></div>
+            <div class="card">
+              <div class="card-title">Dashboard</div>
+              <label class="inline-row"><span class="lbl">Update Interval (sec)</span><input id="in-interval" type="number" min="1" max="10" value="1" class="input input-sm" /></label>
+            </div>
+            <div class="card">
+              <div class="card-title">Stress Test</div>
+              <div class="inline-row">
+                <label class="inline-row"><span class="lbl">Duration (sec)</span><input id="in-stress-dur" type="number" min="5" max="300" step="5" value="30" class="input input-sm" /></label>
+                <button id="btn-stress" class="btn">Run Stress Test</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-title">Memory Units</div>
+              <label class="inline-row">
+                <span class="lbl">Clock Unit Type</span>
+                <select id="in-mem-unit" class="input input-sm">
+                  <option value="MT/s">MT/s</option>
+                  <option value="MHz">MHz</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div id="set-view-general" class="set-view hidden">
+            <div class="page-head"><h1>General &amp; Backend</h1></div>
+            <div class="card">
+              <div id="info-grid" class="info-grid"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Save Profile Modal -->
+  <div id="modal-save" class="modal-backdrop hidden">
+    <div class="modal">
+      <h3>Save Profile</h3>
+      <input id="in-profile-name" type="text" class="input" placeholder="e.g. Gaming CO -20" />
+      <div class="modal-actions">
+        <button id="btn-modal-cancel" class="btn">Cancel</button>
+        <button id="btn-modal-ok" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

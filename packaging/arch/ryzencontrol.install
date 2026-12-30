@@ -1,0 +1,16 @@
+post_install() {
+  echo ":: Enable and start the daemon with:"
+  echo "   sudo systemctl enable --now ryzencontrold.service"
+}
+
+post_upgrade() {
+  if systemctl is-active --quiet ryzencontrold.service 2>/dev/null; then
+    systemctl restart ryzencontrold.service || true
+  fi
+}
+
+pre_remove() {
+  if systemctl is-enabled --quiet ryzencontrold.service 2>/dev/null; then
+    systemctl disable --now ryzencontrold.service || true
+  fi
+}

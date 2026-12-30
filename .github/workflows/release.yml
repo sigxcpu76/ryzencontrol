@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev dpkg-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --locked
+
+      - name: Build Debian package
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="0.2.0"; fi
+          PKG="ryzencontrol_${VER}_amd64"
+          rm -rf "dist/${PKG}"
+          mkdir -p "dist/${PKG}/DEBIAN" \
+                   "dist/${PKG}/usr/bin" \
+                   "dist/${PKG}/usr/lib/systemd/system" \
+                   "dist/${PKG}/usr/share/applications" \
+                   "dist/${PKG}/usr/share/icons/hicolor/64x64/apps"
+          install -m 0755 target/release/ryzencontrol "dist/${PKG}/usr/bin/ryzencontrol"
+          install -m 0755 target/release/ryzencontrold "dist/${PKG}/usr/bin/ryzencontrold"
+          install -m 0644 packaging/ryzencontrold.service "dist/${PKG}/usr/lib/systemd/system/ryzencontrold.service"
+          install -m 0644 packaging/ryzencontrol.desktop "dist/${PKG}/usr/share/applications/ryzencontrol.desktop"
+          install -m 0644 src-tauri/icons/icon.png "dist/${PKG}/usr/share/icons/hicolor/64x64/apps/ryzencontrol.png"
+          cat > "dist/${PKG}/DEBIAN/control" <<EOF
+          Package: ryzencontrol
+          Version: ${VER}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: sigxcpu76 <sigxcpu76@users.noreply.github.com>
+          Depends: libc6, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libsoup-3.0-0
+          Description: AMD Ryzen CPU telemetry and tuning control center for Linux
+           Desktop GUI (Tauri v2) backed by the ryzencontrold systemd daemon.
+          EOF
+          install -m 0755 packaging/debian/postinst "dist/${PKG}/DEBIAN/postinst"
+          install -m 0755 packaging/debian/prerm "dist/${PKG}/DEBIAN/prerm"
+          dpkg-deb --build --root-owner-group "dist/${PKG}" "dist/${PKG}.deb"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-package
+          path: dist/*.deb
+
+  build-arch:
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git rust pkgconf gtk3 webkit2gtk-4.1 libsoup3
+
+      - uses: actions/checkout@v4
+
+      - name: Build Arch package
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="0.2.0"; fi
+          useradd -m builder
+          mkdir -p /tmp/archbuild dist
+          cp packaging/arch/PKGBUILD packaging/arch/ryzencontrol.install /tmp/archbuild/
+          # Package directly from checked-out workspace
+          sed -i "s/^pkgver=.*/pkgver=${VER}/" /tmp/archbuild/PKGBUILD
+          sed -i "/^source=/d" /tmp/archbuild/PKGBUILD
+          sed -i "/^sha256sums=/d" /tmp/archbuild/PKGBUILD
+          sed -i "s|cd \"\${srcdir}/\${pkgname}-\${pkgver}\"|cd \"${GITHUB_WORKSPACE}\"|g" /tmp/archbuild/PKGBUILD
+          chown -R builder:builder /tmp/archbuild "${GITHUB_WORKSPACE}"
+          su - builder -c "cd /tmp/archbuild && makepkg -s --noconfirm"
+          cp /tmp/archbuild/*.pkg.tar.zst dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: dist/*.pkg.tar.zst
+
+  release:
+    needs: [build-deb, build-arch]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/deb-package/*.deb
+            artifacts/arch-package/*.pkg.tar.zst

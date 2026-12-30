@@ -1,0 +1,12 @@
+[Unit]
+Description=Ryzen Control Hardware Daemon
+After=local-fs.target systemd-modules-load.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ryzencontrold --socket /run/ryzencontrold.sock
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

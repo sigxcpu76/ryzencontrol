@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Ryzen Control
+Comment=AMD Ryzen CPU telemetry and tuning control center for Linux
+Exec=/usr/bin/ryzencontrol
+Icon=ryzencontrol
+Terminal=false
+Type=Application
+Categories=System;Utility;HardwareSettings;
+Keywords=amd;ryzen;cpu;overclock;telemetry;smu;
